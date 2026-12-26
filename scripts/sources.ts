@@ -26,6 +26,11 @@ if (process.env.CI && !process.env.DATABASE_URL) {
   );
   process.exit(1);
 }
+// Panelde gizlenmiş hali ("••••") kopyalanırsa anahtar sessizce geçersiz olur
+if (/[^\x21-\x7e]/.test(process.env.DATABASE_AUTH_TOKEN ?? "")) {
+  console.error("::error::DATABASE_AUTH_TOKEN geçersiz karakter içeriyor. Gizlenmiş hali (••••) değil, anahtarın kendisi yapıştırılmalı.");
+  process.exit(1);
+}
 
 const started = Date.now();
 const results = await runAll({ only, maxMinutes: minutes, modelIds: model ? model.split(",") : undefined, log: (m) => console.log(m) });
