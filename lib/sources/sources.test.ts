@@ -44,7 +44,7 @@ describe("jsonld", () => {
   const offers = extractOffers(html);
 
   it("ürün grubundaki varyant tekliflerini okur, grup teklifini tekrar saymaz", () => {
-    expect(offers.filter((o) => o.name?.includes("iPhone"))).toEqual([
+    expect(offers.filter((o) => o.name?.includes("iPhone"))).toMatchObject([
       { name: "iPhone 15 Pro 128 GB", size: "128 GB", price: 76999, currency: "TRY", condition: "refurbished", inStock: true },
       { name: "iPhone 15 Pro 256 GB", size: "256 GB", price: 80599, currency: "TRY", condition: null, inStock: false },
     ]);

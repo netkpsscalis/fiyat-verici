@@ -72,3 +72,8 @@ export function sourceLabel(source: string): string {
     .join(" ");
 }
 
+
+/** Türkiye saatiyle bugün, "2026-12-27" biçiminde (tarih kutuları için) */
+export function todayInTurkey(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Istanbul" }).format(new Date());
+}

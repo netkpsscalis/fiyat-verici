@@ -26,6 +26,7 @@ export function BuyBreakdown({
   const groupId = brandGroupOf(brandId);
   const group = settings.groups[groupId];
   const m = group.margins;
+  const learned = ref.used.find((u) => u.learned !== 1)?.learned;
 
   return (
     <div className="space-y-5 text-sm">
@@ -39,10 +40,10 @@ export function BuyBreakdown({
 
       <Row label="Kusursuz cihazın piyasa değeri" value={formatTL(ref.value)}>
         {METHOD_LABELS[ref.method]} · {CONFIDENCE_LABELS[ref.confidence]}
-        {ref.calibration !== 1 && (
+        {learned !== undefined && (
           <>
             {" · "}
-            <strong className="text-ink">kendi işlemlerine göre ×{ref.calibration}</strong>
+            <strong className="text-ink">kendi satışlarına ve yerel ilanlara göre ×{learned.toLocaleString("tr-TR")}</strong>
           </>
         )}
       </Row>

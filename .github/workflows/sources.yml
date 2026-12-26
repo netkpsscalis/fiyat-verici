@@ -7,6 +7,10 @@ on:
     - cron: "0 4 * * *"
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+  actions: write # görevi açık tutmak için (aşağıdaki son adım)
+
 jobs:
   sources:
     runs-on: ubuntu-latest
@@ -18,7 +22,13 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run sources
+      # Süre yetmezse en eski kalan modeller ertesi gün önce okunur
+      - run: npm run sources -- --minutes=40
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DATABASE_AUTH_TOKEN: ${{ secrets.DATABASE_AUTH_TOKEN }}
+      # GitHub, 60 gün kod değişmeyen depolarda zamanlanmış görevi kapatır; her çalışmada yeniden etkinleştirilir
+      - if: always()
+        run: gh workflow enable sources.yml --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

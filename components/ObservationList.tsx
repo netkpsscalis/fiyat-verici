@@ -17,7 +17,7 @@ export function ObservationList({ items }: { items: UsedObservation[] }) {
             </p>
             <p className="font-mono text-[0.7rem] text-muted">
               {formatAge(o.ageDays)}
-              {(o.sampleSize ?? 1) > 1 ? ` · ${o.sampleSize} ilanın ortası` : ""}
+              {(o.sampleSize ?? 1) > 1 && (o.kind === "refurb_retail" ? ` · ${o.sampleSize} satıcının ucuz tarafı` : ` · ${o.sampleSize} ilanın ortası`)}
               {o.warranty ? ` · ${o.warranty}` : ""}
               {o.url && (
                 <>

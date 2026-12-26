@@ -3,13 +3,14 @@ import Link from "next/link";
 import { logout } from "@/app/actions";
 import { SettingsForm } from "@/components/SettingsForm";
 import { authEnabled } from "@/lib/auth";
-import { getOverrides, getSettings } from "@/lib/data";
+import { getLearned, getOverrides, getSettings, getSourceHealth } from "@/lib/data";
+import { formatAge } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Ayarlar" };
 
 export default async function AyarlarPage() {
-  const [settings, overrides] = await Promise.all([getSettings(), getOverrides()]);
+  const [settings, overrides, learned, health] = await Promise.all([getSettings(), getOverrides(), getLearned(), getSourceHealth()]);
 
   return (
     <div className="space-y-8">
@@ -22,7 +23,7 @@ export default async function AyarlarPage() {
         </div>
         <nav className="flex flex-wrap gap-2 text-sm font-semibold">
           <Link href="/gecmis" className="rounded-md border border-line bg-paper px-3 py-2 hover:border-muted">
-            Geçmiş
+            Stok ve satış
           </Link>
           {authEnabled() && (
             <form action={logout}>
@@ -33,7 +34,21 @@ export default async function AyarlarPage() {
           )}
         </nav>
       </header>
-      <SettingsForm settings={settings} overrides={overrides} />
+      <section
+        className={
+          health.ok ? "rounded-lg border border-line bg-paper px-4 py-3 text-sm" : "rounded-lg border border-stop/40 bg-stop/5 px-4 py-3 text-sm text-stop"
+        }
+      >
+        <p className="font-semibold">
+          {health.ok ? "Günlük fiyat güncellemesi çalışıyor" : "Günlük fiyat güncellemesi çalışmıyor"}
+        </p>
+        <p className="mt-0.5">
+          Son başarılı güncelleme: {formatAge(health.ageDays)}
+          {health.error && ` · Son hata: ${health.error}`}
+          {!health.ok && ". Al ekranında seçtiğin cihazın fiyatı yine de kendiliğinden yenilenir."}
+        </p>
+      </section>
+      <SettingsForm settings={settings} overrides={overrides} learned={learned} />
     </div>
   );
 }

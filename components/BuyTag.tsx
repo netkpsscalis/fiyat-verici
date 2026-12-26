@@ -27,6 +27,7 @@ export function BuyTag({
   quote,
   title,
   loading,
+  refreshing,
   ownPriceText,
   onOwnPriceChange,
   ownOffers,
@@ -36,6 +37,8 @@ export function BuyTag({
   quote: BuyQuote | null;
   title: string;
   loading: boolean;
+  /** Getmobil fiyatı şu an okunuyor: görünen teklif birazdan değişebilir */
+  refreshing: boolean;
   ownPriceText: string;
   onOwnPriceChange: (v: string) => void;
   ownOffers: PriceTriple | null;
@@ -93,7 +96,7 @@ export function BuyTag({
         resale={quote?.resale ?? null}
         loading={loading}
         compact={compact}
-        empty={!quote ? "Fiyatlar yükleniyor…" : "Fiyat verisi yok"}
+        empty={!quote ? "Fiyatlar yükleniyor…" : refreshing ? "Güncel fiyat okunuyor…" : "Fiyat verisi yok"}
       />
 
       <OfferRow
@@ -124,7 +127,13 @@ export function BuyTag({
         <div className={clsx("flex items-center justify-between gap-2 border-t border-tag-ink/15 text-xs", compact ? "mt-1.5 pt-1" : "mt-4 pt-3")}>
           <span className="truncate">
             {missing.length > 0 && <strong className="text-tag-alert">{missing.join(", ")} seçilmedi · </strong>}
-            {CONFIDENCE_LABELS[ref.confidence]} · {ref.sampleCount} fiyat · {formatAge(ref.newestAgeDays)}
+            {refreshing ? (
+              <strong>Güncel fiyat okunuyor, bekle…</strong>
+            ) : (
+              <>
+                {CONFIDENCE_LABELS[ref.confidence]} · {ref.sampleCount} fiyat · {formatAge(ref.newestAgeDays)}
+              </>
+            )}
           </span>
           {compact && (
             <a href="#dokum" className="shrink-0 font-semibold underline underline-offset-2">

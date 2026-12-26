@@ -1,8 +1,12 @@
 /** Sunucu tarafı veri okuma. Sadece server component ve server action'lardan çağrılır. */
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, gte } from "drizzle-orm";
 import { db, schema } from "@/lib/db/client";
-import type { Overrides } from "@/lib/pricing/conditions";
+import type { Family, Overrides, Selection } from "@/lib/pricing/conditions";
+import { flawlessPrice } from "@/lib/pricing/engine";
+import { mergeLearned, type Learned } from "@/lib/pricing/learn";
 import { mergeSettings, type PricingSettings } from "@/lib/pricing/settings";
+import { DAY_MS } from "@/lib/pricing/stats";
+import { formatTL } from "@/lib/format";
 import type { CatalogBrand, CatalogModel, CatalogVariant, ObservationDTO } from "@/lib/types";
 
 export async function getCatalog(): Promise<CatalogBrand[]> {
@@ -73,14 +77,91 @@ function toDTO(o: typeof schema.priceObservations.$inferSelect): ObservationDTO 
   };
 }
 
+/** Hesapta en fazla 90 gün geriye bakılır */
+const OBSERVATION_DAYS = 90;
+
+/**
+ * Varyantın piyasa fiyatları + dükkanın kendi satışları. Satışlar ayrıca kopyalanmaz: her seferinde işlem
+ * kaydından, satıldığı durumun kesintileri geri eklenerek "kusursuz cihaz" fiyatına çevrilir. Böylece satış
+ * silinince ya da kesinti oranı değişince hesap kendiliğinden düzelir.
+ */
 export async function getObservations(variantId: string): Promise<ObservationDTO[]> {
+  const since = new Date(Date.now() - OBSERVATION_DAYS * DAY_MS);
+  const [rows, sales, overrides] = await Promise.all([
+    db
+      .select()
+      .from(schema.priceObservations)
+      .where(and(eq(schema.priceObservations.variantId, variantId), gte(schema.priceObservations.observedAt, since)))
+      .orderBy(desc(schema.priceObservations.observedAt))
+      .limit(500),
+    getSales({ since, variantId }),
+    getOverrides(),
+  ]);
+  const own = sales.flatMap((s): ObservationDTO[] => {
+    const price = flawlessPrice(s.price, s.family, s.conditions, overrides);
+    if (price === null) return [];
+    return [
+      {
+        id: -s.id,
+        kind: "own_sell",
+        source: "own",
+        price,
+        sampleSize: 1,
+        observedAt: s.soldAt.getTime(),
+        warranty: null,
+        condition: null,
+        url: null,
+        note: price === s.price ? null : `${formatTL(s.price)} satıldı, durum kesintileri geri eklendi`,
+      },
+    ];
+  });
+  return [...own, ...rows.map(toDTO)];
+}
+
+export interface Sale {
+  id: number;
+  variantId: string;
+  brandId: string;
+  family: Family;
+  price: number;
+  conditions: Selection;
+  soldAt: Date;
+}
+
+export async function getSales(opts: { since: Date; variantId?: string }): Promise<Sale[]> {
   const rows = await db
-    .select()
-    .from(schema.priceObservations)
-    .where(eq(schema.priceObservations.variantId, variantId))
-    .orderBy(desc(schema.priceObservations.observedAt))
-    .limit(500);
-  return rows.map(toDTO);
+    .select({ t: schema.transactions, m: schema.models })
+    .from(schema.transactions)
+    .innerJoin(schema.variants, eq(schema.transactions.variantId, schema.variants.id))
+    .innerJoin(schema.models, eq(schema.variants.modelId, schema.models.id))
+    .where(
+      and(
+        eq(schema.transactions.type, "sell"),
+        gte(schema.transactions.createdAt, opts.since),
+        opts.variantId ? eq(schema.transactions.variantId, opts.variantId) : undefined,
+      ),
+    );
+  return rows.map(({ t, m }) => ({
+    id: t.id,
+    variantId: t.variantId,
+    brandId: m.brandId,
+    family: m.family,
+    price: t.price,
+    conditions: (t.conditions ?? {}) as Selection,
+    soldAt: t.createdAt,
+  }));
+}
+
+/** Günlük Getmobil güncellemesi yaşıyor mu? Sessizce durursa Ayarlar'da görünsün */
+export async function getSourceHealth(): Promise<{ ok: boolean; ageDays: number | null; error: string | null }> {
+  const [row] = await db.select().from(schema.sourceStatus).where(eq(schema.sourceStatus.source, "getmobil"));
+  const ageDays = row?.lastOkAt ? (Date.now() - row.lastOkAt.getTime()) / DAY_MS : null;
+  return { ok: ageDays !== null && ageDays < 2.5 && !row.lastError, ageDays, error: row?.lastError ?? null };
+}
+
+export async function getLearned(): Promise<Learned> {
+  const [row] = await db.select().from(schema.settings).where(eq(schema.settings.key, "learned"));
+  return mergeLearned(row?.value as Partial<Learned> | undefined);
 }
 
 export async function getSettings(): Promise<PricingSettings> {

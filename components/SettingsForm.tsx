@@ -2,7 +2,8 @@
 
 import clsx from "clsx";
 import { useState, useTransition } from "react";
-import { recalibrate, saveSettings } from "@/app/ayarlar/actions";
+import { saveSettings } from "@/app/ayarlar/actions";
+import type { Learned, LearnedFactor } from "@/lib/pricing/learn";
 import { type Adjustment, FACTORS, GROUPS, overrideKey, type Overrides } from "@/lib/pricing/conditions";
 import {
   BRAND_GROUP_LABELS,
@@ -52,6 +53,9 @@ function Field({
   );
 }
 
+const learnedText = (f: LearnedFactor) =>
+  f.samples ? `×${f.factor.toLocaleString("tr-TR")} (${f.samples} örnek)` : "henüz örnek yok";
+
 const pctOf = (ratio: number) => Math.round(ratio * 1000) / 10;
 
 type SourceKey = keyof PricingSettings["sourceAdjust"];
@@ -59,10 +63,18 @@ type SourceKey = keyof PricingSettings["sourceAdjust"];
 const SOURCE_ROWS: { key: SourceKey; label: string; help: string }[] = [
   { key: "own_sell", label: "Kendi satışların", help: "Dükkanda sattığın fiyatlar. En güvenilir kaynak." },
   { key: "used_listing", label: "2. el ilanlar (Sahibinden vb.)", help: "Sahibinden, Dolap, Letgo ilan fiyatları. Dükkandaki satış fiyatın sayılır." },
-  { key: "refurb_retail", label: "Yenilenmiş cihaz fiyatları (Getmobil)", help: "Garantili yenilenmiş fiyat. İlan ya da kendi satışın yoksa kullanılır." },
+  { key: "refurb_retail", label: "Yenilenmiş cihaz fiyatları (Getmobil)", help: "Satıcıların en ucuz çeyreğine uygulanır. Yeterli ilan ya da kendi satışın yoksa kullanılır." },
 ];
 
-export function SettingsForm({ settings, overrides }: { settings: PricingSettings; overrides: Overrides }) {
+export function SettingsForm({
+  settings,
+  overrides,
+  learned,
+}: {
+  settings: PricingSettings;
+  overrides: Overrides;
+  learned: Learned;
+}) {
   const [s, setS] = useState<PricingSettings>(settings);
   const [ov, setOv] = useState<Overrides>(overrides);
   const [message, setMessage] = useState<{ tone: "ok" | "stop"; text: string } | null>(null);
@@ -83,13 +95,6 @@ export function SettingsForm({ settings, overrides }: { settings: PricingSetting
     if (merged.mode === def.mode && merged.value === def.value) delete copy[key];
     else copy[key] = merged;
     setOv(copy);
-  }
-
-  function runCalibration() {
-    start(async () => {
-      const res = await recalibrate();
-      setMessage(res.ok ? { tone: "ok", text: res.data.message } : { tone: "stop", text: res.error });
-    });
   }
 
   function save() {
@@ -195,23 +200,25 @@ export function SettingsForm({ settings, overrides }: { settings: PricingSetting
           ))}
         </div>
         <div className="rounded-lg bg-ground p-3">
-          <p className="font-medium">Kendi işlemlerinden öğrenme</p>
+          <p className="font-medium">Uygulamanın öğrendikleri</p>
           <p className="mt-1 text-sm text-muted">
-            Uygulama, önerdiği fiyatlarla senin gerçekten aldığın ve sattığın fiyatları karşılaştırır; sürekli yüksek ya da
-            düşük öneriyorsa kendini düzeltir. Şu anki düzeltme:{" "}
-            <strong className="text-ink">
-              ×{s.calibration.factor}
-              {s.calibration.samples ? ` (${s.calibration.samples} işlem)` : " (henüz yeterli işlem yok)"}
-            </strong>
+            Sattığın fiyatlar ve yapıştırdığın ilanlar, kaynakların tahminiyle karşılaştırılır; fark varsa teklifler kendiliğinden
+            düzelir. Az kayıtta düzeltme küçük kalır, kayıt arttıkça büyür.
           </p>
-          <button
-            type="button"
-            onClick={runCalibration}
-            disabled={pending}
-            className="mt-2 h-10 rounded-lg border border-ink px-4 text-sm font-semibold disabled:opacity-60"
-          >
-            Şimdi hesapla
-          </button>
+          <ul className="mt-2 divide-y divide-line text-sm">
+            {BRAND_GROUPS.map((g) => {
+              const l = learned.groups[g];
+              return (
+                <li key={g} className="py-2">
+                  <p className="font-semibold">{BRAND_GROUP_LABELS[g]}</p>
+                  <p className="text-muted">
+                    Getmobil {learnedText(l.refurb_retail)} · İlanlar {learnedText(l.used_listing)} · Aylık fiyat değişimi{" "}
+                    {l.trend.monthlyPct === 0 ? "henüz bilinmiyor" : `%${l.trend.monthlyPct.toLocaleString("tr-TR")}`}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       </section>
 

@@ -10,14 +10,15 @@ Telefona uygulama gibi kurulur (PWA).
 
 | Sekme | Ne işe yarar |
 |---|---|
-| **Al** | Marka (Apple / Samsung / Xiaomi / Diğer), model, hafıza, kozmetik, pil sağlığı, parça geçmişi, garanti ve IMEI kaydını seç; alış teklifini gör. İlan fiyatlarını yapıştır, Getmobil fiyatlarını yenile. "Aldım" ile alışı kaydet. |
-| **Ayarlar** | Kâr payları, en az kâr, kaynak oranları ve her durum kesintisinin oranı. Geçmiş sayfasına buradan gidilir. |
+| **Al** | Marka, model, hafıza ve cihazın durumunu seç; alış teklifini gör. Getmobil fiyatı bir günden eskiyse kendiliğinden yenilenir. İlan fiyatlarını yapıştır, sonucu "Aldım" ya da "Müşteri vermedi" ile işle. |
+| **Stok ve satış** | Al ekranının üstündeki düğmeyle açılır. Aldığın cihazlar burada bekler; satınca "Sattım" ile fiyatı gir. Kâr, satış süresi ve tekliflerin kabul oranı görünür. |
+| **Ayarlar** | Kâr payları, en az kâr, kaynak oranları, durum kesintileri, uygulamanın öğrendikleri ve günlük güncellemenin durumu. |
 
 ## Fiyat nasıl hesaplanır?
 
-1. **Satış değeri:** Sahibinden/Dolap/Letgo ilan fiyatı, cihazı dükkanda satabileceğin fiyat sayılır. Son 30 günün fiyatları
-   tazeliğe göre ağırlıklandırılır, uç değerler atılır, ortanca alınır. İlan ya da kendi satışın yoksa Getmobil'in
-   garantili yenilenmiş fiyatı %82 oranıyla kullanılır.
+1. **Satış değeri:** Kendi satışların ve Sahibinden/Dolap/Letgo ilanları, tazeliğe göre ağırlıklandırılıp ortancası alınır.
+   Yeterli taze ilan ya da satış yoksa Getmobil de hesaba girer: aynı cihazı satan dükkanların **ucuz çeyreği × %82**
+   (pahalı ilanlar satılmadan beklediği için orta fiyat yanıltır). Aynı kaynağın yeni fiyatı eskisinin yerine geçer.
 2. **Durum kesintileri:** Cihazın durumuna göre yüzde ya da TL kesintiler uygulanır (Ayarlar'dan değiştirilebilir).
 3. **Teklifler:** Satış değerinden marka grubunun kâr payı düşülür. Android cihazlar ikinci elde daha hızlı değer kaybettiği
    ve ilan fiyatından pazarlıkla satıldığı için ilan fiyatına ayrıca "satış oranı" uygulanır:
@@ -35,14 +36,16 @@ Telefona uygulama gibi kurulur (PWA).
    kâr uygulanır, durum kesintisi ve satış oranı uygulanmaz. Piyasa (Getmobil/ilan) satırı ayrı hesaplanır. Rakip alış teklifi varsa ortalama teklif onunla harmanlanır. Her cihazda en az kâr
    tutarı korunur.
 5. **Güven:** Veri azsa ya da eskiyse uygulama uyarır.
-6. **Kendi işlemlerinden öğrenme:** Önerilen fiyatlarla senin gerçekten aldığın fiyatlar karşılaştırılır; sürekli yüksek ya da
-   düşük öneriyorsa katsayısını kendi düzeltir (en az 3 işlem gerekir).
+6. **Öğrenme:** Her satışta (satıldığı durumun kesintileri geri eklenerek) ve her ilan yapıştırmada, kaynakların tahmini
+   gerçekle karşılaştırılır. Düzeltme marka grubuna ve kaynağa göre ayrı tutulur; 3 örnekte yarısı uygulanır, örnek arttıkça
+   tamamına yaklaşır. Alış fiyatların kullanılmaz: ucuza almak piyasanın düştüğünü göstermez.
+7. **Fiyat eğilimi:** Getmobil fiyatlarının en az 14 günlük değişiminden aylık yön bulunur, eski fiyatlar bugüne taşınır.
 
 ## Kaynaklar
 
 | Kaynak | Durum |
 |---|---|
-| Getmobil (yenilenmiş 2. el fiyatlar) | Otomatik, her sabah 07:00. Al ekranındaki "Getmobil fiyatlarını yenile" ile anında. Getmobil'de görülen yeni modeller kataloğa kendiliğinden eklenir. |
+| Getmobil (yenilenmiş 2. el fiyatlar) | Otomatik, her sabah 07:00. Al ekranında cihaz seçilince fiyat eskiyse kendiliğinden, düğmeyle de anında yenilenir. Getmobil'de görülen yeni modeller kataloğa kendiliğinden eklenir. |
 | Sahibinden, Dolap, Letgo, Facebook (2. el ilan) | Bot korumalı, otomatik okunamaz. Al ekranındaki "İlan fiyatlarını yapıştır" kutusuna arama sonucunu yapıştır; hasarlı, kilitli, başka model ve başka hafızalı ilanlar ile uç fiyatlar atlanır. |
 
 Kaynaklar **robots.txt kurallarına uyarak** ve kendini açıkça tanıtarak okunur; bot doğrulaması isteyen siteler atlatılmaya

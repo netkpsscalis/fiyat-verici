@@ -67,3 +67,17 @@ describe("parseListingPaste", () => {
     expect(x.kept.map((k) => k.price)).toEqual([25_900]);
   });
 });
+
+describe("temiz ilan ifadeleri", () => {
+  const read = (title: string) => parseListingPaste(`${title}\n26.000 TL`, { model: iphone15Pro, storageGb: 128 }, models);
+  it.each([
+    "iPhone 15 Pro 128 GB değişen yok kutusu faturası var",
+    "iPhone 15 Pro 128 GB çatlak kırık yok",
+    "iPhone 15 Pro 128 GB parça değişimi yok",
+    "iPhone 15 Pro 128 GB hasarsız sorunsuz",
+  ])("alınır: %s", (t) => expect(read(t).kept).toHaveLength(1));
+  it.each(["iPhone 15 Pro 128 GB ekran değişen", "iPhone 15 Pro 128 GB kutusu", "iPhone 15 Pro 128 GB arka cam çatlak"])(
+    "ayıklanır: %s",
+    (t) => expect(read(t).skipped.damaged).toBe(1),
+  );
+});

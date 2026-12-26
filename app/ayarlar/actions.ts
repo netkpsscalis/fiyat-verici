@@ -1,6 +1,5 @@
 "use server";
 
-import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, schema } from "@/lib/db/client";
@@ -57,10 +56,7 @@ export async function saveSettings(input: {
   const overrides = o.data.filter((x) => known.has(`${x.factorId}:${x.optionId}`));
   if (overrides.some((x) => x.mode === "pct" && x.value > 100)) return { ok: false, error: "Yüzde kesinti 100'ü geçemez." };
 
-  // Otomatik hesaplanan düzeltme kullanıcı kaydında korunur
-  const [current] = await db.select().from(schema.settings).where(eq(schema.settings.key, "pricing"));
-  const stored = (current?.value ?? {}) as { calibration?: unknown };
-  const value = { ...DEFAULT_SETTINGS, ...s.data, calibration: stored.calibration ?? DEFAULT_SETTINGS.calibration };
+  const value = { ...DEFAULT_SETTINGS, ...s.data };
   await db.transaction(async (tx) => {
     await tx
       .insert(schema.settings)
@@ -69,18 +65,9 @@ export async function saveSettings(input: {
     await tx.delete(schema.deductionOverrides);
     if (overrides.length) await tx.insert(schema.deductionOverrides).values(overrides);
   });
+  // Öğrenilen düzeltme bu oranların üstüne kurulu: oranlar değişince yeniden hesaplanır
+  const { relearn } = await import("@/lib/learning");
+  await relearn();
   revalidatePath("/", "layout");
   return { ok: true, data: undefined };
-}
-
-/** Kendi alış-satışlarına bakarak yerel piyasa düzeltmesini yeniden hesaplar. */
-export async function recalibrate(): Promise<ActionResult<{ message: string }>> {
-  const { recalculateCalibration } = await import("@/lib/calibration");
-  const r = await recalculateCalibration();
-  revalidatePath("/", "layout");
-  const message =
-    r.samples < 3
-      ? `Düzeltme için en az 3 işlem gerekiyor (şu an ${r.samples}). Aldıkça ve sattıkça kaydet, sistem kendini ayarlar.`
-      : `Düzeltme: ×${r.factor} (${r.fromBuys} alış, ${r.fromSells} satış kaydından).`;
-  return { ok: true, data: { message } };
 }

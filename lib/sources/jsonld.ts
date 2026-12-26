@@ -10,6 +10,9 @@ export interface ExtractedOffer {
   currency: string | null;
   condition: "new" | "refurbished" | "used" | null;
   inStock: boolean | null;
+  seller?: string | null;
+  /** "Mükemmel", "Premium", "İyi" gibi kozmetik derece */
+  grade?: string | null;
 }
 
 type Json = Record<string, unknown>;
@@ -74,7 +77,16 @@ function sizeOf(p: Json): string | null {
   return hit ? String(hit.value ?? "") || null : null;
 }
 
-function offersOf(p: Json, inherited: { name: string | null; size: string | null; cond: unknown }): ExtractedOffer[] {
+function gradeOf(p: Json): string | null {
+  const props = Array.isArray(p.additionalProperty) ? (p.additionalProperty as Json[]) : [];
+  const hit = props.find((x) => /kozmetik/i.test(String(x?.name ?? "")));
+  return hit ? String(hit.value ?? "").trim() || null : null;
+}
+
+function offersOf(
+  p: Json,
+  inherited: { name: string | null; size: string | null; cond: unknown; grade: string | null },
+): ExtractedOffer[] {
   const raw = p.offers;
   const list = (Array.isArray(raw) ? raw : raw ? [raw] : []) as Json[];
   const out: ExtractedOffer[] = [];
@@ -93,6 +105,8 @@ function offersOf(p: Json, inherited: { name: string | null; size: string | null
       currency: typeof o.priceCurrency === "string" ? o.priceCurrency : null,
       condition: condition(o.itemCondition ?? inherited.cond),
       inStock: stock(o.availability),
+      seller: typeof (o.seller as Json | undefined)?.name === "string" ? String((o.seller as Json).name).trim() : null,
+      grade: inherited.grade,
     });
   }
   return out;
@@ -106,6 +120,7 @@ export function extractOffers(html: string): ExtractedOffer[] {
       name: typeof node.name === "string" ? node.name : null,
       size: sizeOf(node),
       cond: node.itemCondition,
+      grade: gradeOf(node),
     };
     if (t.includes("ProductGroup") && Array.isArray(node.hasVariant) && node.hasVariant.length) {
       for (const v of node.hasVariant as Json[]) {
@@ -114,6 +129,7 @@ export function extractOffers(html: string): ExtractedOffer[] {
             name: typeof v.name === "string" ? v.name : base.name,
             size: sizeOf(v) ?? base.size,
             cond: v.itemCondition ?? base.cond,
+            grade: gradeOf(v) ?? base.grade,
           }),
         );
       }

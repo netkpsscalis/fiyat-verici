@@ -3,21 +3,9 @@
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { getCatalog } from "@/lib/data";
 import { db, schema } from "@/lib/db/client";
-import { runGetmobil } from "@/lib/sources/run";
 import type { ActionResult } from "@/lib/types";
 import { variantId as buildVariantId } from "@/data/seed/devices";
-
-/** Bakılan cihazın Getmobil fiyatlarını hemen yeniler. */
-export async function refreshSources(input: { modelId: string; variantId?: string | null }): Promise<ActionResult<{ message: string }>> {
-  const modelId = z.string().min(1).parse(input.modelId);
-  const model = (await getCatalog()).flatMap((b) => b.models).find((m) => m.id === modelId);
-  if (!model) return { ok: false, error: "Model bulunamadı." };
-  const g = await runGetmobil({ modelIds: [model.id] });
-  const message = `Getmobil: ${g.ok ? (g.count ? `${g.count} hafıza güncellendi` : "bu model yok") : g.message}`;
-  return { ok: true, data: { message } };
-}
 
 const variantInput = z.object({
   modelId: z.string().min(1),

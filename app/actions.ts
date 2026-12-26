@@ -4,59 +4,129 @@ import { and, eq, gte } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { z } from "zod";
 import { authEnabled, createSessionToken, safeEqual, SESSION_COOKIE, SESSION_DAYS } from "@/lib/auth";
 import { getObservations } from "@/lib/data";
 import { db, schema } from "@/lib/db/client";
+import { defaultSelection } from "@/lib/pricing/conditions";
 import type { ActionResult, ObservationDTO } from "@/lib/types";
 
 export async function fetchMarket(variantId: string): Promise<ObservationDTO[]> {
   return getObservations(z.string().min(1).parse(variantId));
 }
 
-const quoteInput = z.object({
-  mode: z.literal("buy"),
+/** Öğrenme, kullanıcı beklemeden arkada yapılır; hata verirse kayıt yine de geçerlidir */
+function relearnLater() {
+  after(async () => {
+    try {
+      const { relearn } = await import("@/lib/learning");
+      await relearn();
+    } catch (e) {
+      console.error("Öğrenme yenilenemedi:", e);
+    }
+  });
+}
+
+const price = z.number().positive("Fiyat sıfırdan büyük olmalı.").max(2_000_000, "Fiyat çok yüksek, kontrol et.");
+const selectionInput = z.record(z.string(), z.union([z.string(), z.array(z.string())]).optional());
+
+const outcomeInput = z.object({
   variantId: z.string().min(1),
-  input: z.record(z.string(), z.unknown()),
+  outcome: z.enum(["bought", "lost"]),
+  offered: price,
+  asked: price.nullable(),
+  selection: selectionInput,
+  /** O anda ekranda görünen teklif, sonradan incelemek için */
   result: z.record(z.string(), z.unknown()),
 });
 
-export async function saveQuote(input: z.input<typeof quoteInput>): Promise<ActionResult<{ id: number }>> {
-  const d = quoteInput.parse(input);
-  const [row] = await db.insert(schema.quotes).values(d).returning({ id: schema.quotes.id });
-  return { ok: true, data: { id: row.id } };
-}
-
-const transactionInput = z.object({
-  type: z.enum(["buy", "sell"]),
-  variantId: z.string().min(1),
-  price: z.number().positive("Fiyat sıfırdan büyük olmalı.").max(2_000_000),
-  conditions: z.record(z.string(), z.unknown()).nullable().optional(),
-  quoteId: z.number().int().nullable().optional(),
-  note: z.string().trim().max(300).nullable().optional(),
-});
-
-/** Kendi alım/satımını kaydeder; aynı zamanda piyasa verisi olarak da işler. */
-export async function recordTransaction(input: z.input<typeof transactionInput>): Promise<ActionResult> {
-  const parsed = transactionInput.safeParse(input);
+/** Verilen teklifin sonucu. Alındıysa cihaz stoğa da girer. */
+export async function recordOutcome(input: z.input<typeof outcomeInput>): Promise<ActionResult> {
+  const parsed = outcomeInput.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Bilgiler eksik." };
   const d = parsed.data;
-  await db.insert(schema.transactions).values({
-    type: d.type,
-    variantId: d.variantId,
-    price: d.price,
-    conditions: d.conditions ?? null,
-    quoteId: d.quoteId ?? null,
-    note: d.note || null,
+  await db.transaction(async (tx) => {
+    const [quote] = await tx
+      .insert(schema.quotes)
+      .values({
+        mode: "buy",
+        variantId: d.variantId,
+        input: { selection: d.selection },
+        result: d.result,
+        outcome: d.outcome,
+        offered: d.offered,
+        asked: d.asked,
+      })
+      .returning({ id: schema.quotes.id });
+    if (d.outcome === "bought") {
+      await tx
+        .insert(schema.transactions)
+        .values({ type: "buy", variantId: d.variantId, price: d.offered, conditions: d.selection, quoteId: quote.id });
+    }
   });
-  await db.insert(schema.priceObservations).values({
-    variantId: d.variantId,
-    kind: d.type === "buy" ? "own_buy" : "own_sell",
-    source: "own",
-    price: d.price,
-    observedAt: new Date(),
-    note: d.note || null,
-  });
+  revalidatePath("/gecmis");
+  return { ok: true, data: undefined };
+}
+
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Tarih geçersiz.");
+const saleInput = z.union([
+  // Stoktaki cihaz
+  z.object({ buyId: z.number().int(), price, cost: z.number().min(0).max(500_000), repaired: z.boolean(), day }),
+  // Stokta kaydı olmayan, dükkanda daha önce satılmış cihaz
+  z.object({ variantId: z.string().min(1), price, selection: selectionInput, day }),
+]);
+
+/** Satışı kaydeder. Satış fiyatı, aynı cihazın sonraki tekliflerinde en güçlü kanıt olur. */
+export async function recordSale(input: z.input<typeof saleInput>): Promise<ActionResult> {
+  const parsed = saleInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Bilgiler eksik." };
+  const d = parsed.data;
+  const now = Date.now();
+  // Gün seçilir; öğlen saati, saat dilimi farkında başka güne kaymasın diye
+  const soldAt = new Date(Math.min(now, new Date(`${d.day}T12:00:00+03:00`).getTime()));
+  if (Number.isNaN(soldAt.getTime()) || now - soldAt.getTime() > 365 * 86_400_000) return { ok: false, error: "Tarih geçersiz." };
+
+  if ("buyId" in d) {
+    const [row] = await db
+      .select({ t: schema.transactions, m: schema.models })
+      .from(schema.transactions)
+      .innerJoin(schema.variants, eq(schema.transactions.variantId, schema.variants.id))
+      .innerJoin(schema.models, eq(schema.variants.modelId, schema.models.id))
+      .where(and(eq(schema.transactions.id, d.buyId), eq(schema.transactions.type, "buy")));
+    if (!row) return { ok: false, error: "Alış kaydı bulunamadı." };
+    const [already] = await db.select().from(schema.transactions).where(eq(schema.transactions.buyId, d.buyId));
+    if (already) return { ok: false, error: "Bu cihaz zaten satılmış." };
+    await db.insert(schema.transactions).values({
+      type: "sell",
+      variantId: row.t.variantId,
+      price: d.price,
+      cost: d.cost,
+      buyId: d.buyId,
+      conditions: d.repaired ? defaultSelection(row.m.family) : row.t.conditions,
+      // Alışla aynı gün satılan cihaz, alıştan önce satılmış görünmesin
+      createdAt: new Date(Math.max(soldAt.getTime(), row.t.createdAt.getTime())),
+    });
+  } else {
+    await db
+      .insert(schema.transactions)
+      .values({ type: "sell", variantId: d.variantId, price: d.price, conditions: d.selection, createdAt: soldAt });
+  }
+  relearnLater();
+  revalidatePath("/gecmis");
+  return { ok: true, data: undefined };
+}
+
+/** Yanlış girilen alış ya da satışı siler; hesap bir sonraki teklifte kendiliğinden düzelir. */
+export async function deleteTransaction(id: number): Promise<ActionResult> {
+  const txId = z.number().int().parse(id);
+  const [sold] = await db.select().from(schema.transactions).where(eq(schema.transactions.buyId, txId));
+  if (sold) return { ok: false, error: "Önce bu cihazın satış kaydını sil." };
+  const [gone] = await db.delete(schema.transactions).where(eq(schema.transactions.id, txId)).returning();
+  // Yanlış alışın teklif sonucu da silinir, yoksa "kabul edilen teklif" sayılmaya devam eder
+  if (gone?.quoteId) await db.delete(schema.quotes).where(eq(schema.quotes.id, gone.quoteId));
+  relearnLater();
+  revalidatePath("/gecmis");
   return { ok: true, data: undefined };
 }
 
@@ -121,6 +191,7 @@ export async function addListingPrices(
     note: `${sorted.length} ilan · ${sorted[0]}–${sorted[sorted.length - 1]} TL`,
     observedAt,
   });
+  relearnLater();
 
   return { ok: true, data: { count: sorted.length, median } };
 }

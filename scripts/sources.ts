@@ -17,20 +17,29 @@ if (only && !SOURCES.includes(only)) {
   process.exit(1);
 }
 const model = arg("model");
+const minutes = Number(arg("minutes")) || undefined;
+
+// GitHub'da secrets eksikse boş bir dosya veritabanına bağlanıp anlaşılmaz bir hata vermesin
+if (process.env.CI && !process.env.DATABASE_URL) {
+  console.error(
+    "::error::DATABASE_URL tanımlı değil. GitHub › Settings › Secrets and variables › Actions altına DATABASE_URL ve DATABASE_AUTH_TOKEN ekle.",
+  );
+  process.exit(1);
+}
 
 const started = Date.now();
-const results = await runAll({ only, modelIds: model ? model.split(",") : undefined, log: (m) => console.log(m) });
+const results = await runAll({ only, maxMinutes: minutes, modelIds: model ? model.split(",") : undefined, log: (m) => console.log(m) });
 for (const r of results) console.log(`${r.ok ? "✓" : "✗"} ${r.source}: ${r.message}`);
 
-// Kendi alış/satışlarına göre yerel piyasa düzeltmesi her gün yenilenir
-if (!only && !model) {
-  const { recalculateCalibration } = await import("../lib/calibration");
-  const c = await recalculateCalibration();
-  console.log(
-    c.samples >= 3
-      ? `✓ düzeltme: ×${c.factor} (${c.fromBuys} alış, ${c.fromSells} satış)`
-      : `· düzeltme: yeterli işlem yok (${c.samples})`,
-  );
+// Kendi satışların, yapıştırılan ilanlar ve fiyat eğilimi her gün yeniden değerlendirilir
+if (!model) {
+  const { relearn } = await import("../lib/learning");
+  const { groups } = await relearn();
+  for (const [g, l] of Object.entries(groups)) {
+    console.log(
+      `· ${g}: Getmobil ×${l.refurb_retail.factor} (${l.refurb_retail.samples}), ilan ×${l.used_listing.factor} (${l.used_listing.samples}), eğilim %${l.trend.monthlyPct}/ay (${l.trend.samples})`,
+    );
+  }
 }
 console.log(`Bitti (${Math.round((Date.now() - started) / 1000)} sn).`);
 process.exit(results.some((r) => !r.ok) ? 1 : 0);

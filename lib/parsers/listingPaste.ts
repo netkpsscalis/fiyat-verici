@@ -24,8 +24,20 @@ const PRICE = /(?:₺\s*)?(\d{1,3}(?:\.\d{3})+|\d{4,7})(?:,\d{1,2})?\s*(?:TL|₺
 const DAMAGED = [
   "hasarl", "kırık", "kirik", "çatlak", "catlak", "arızal", "arizal", "bozuk", "parça", "parca", "icloud",
   "kilitli", "sorunlu", "çalışmıyor", "calismiyor", "yanık", "yanik", "değişen", "degisen", "orjinal değil",
-  "anakart", "sadece kutu", "kutusu", "kapak", "kılıf", "kilif", "ekran koruyucu",
+  "anakart", "sadece kutu", "boş kutu", "bos kutu", "kapak", "kılıf", "kilif", "ekran koruyucu",
 ];
+
+/** "değişen yok", "çatlak yoktur", "parça değişimi yok" temiz cihaz demektir; hasar kelimesi sayılmaz */
+const CLEAN_PHRASES =
+  /(?:değişen|degisen|parça(?:sı)?|parca|kırık|kirik|çatlak|catlak|yanık|yanik|hasar\S*|arıza\S*|ariza\S*)(?:\s+(?:parça|parca|değişimi|degisimi|değişen|degisen|kırık|kirik|çatlak|catlak|veya|ve|ya da))*\s+(?:yok\S*|değil|degil|olmayan)|icloud\s+(?:kapalı|kapali|temiz|yok)/gu;
+
+/** Cihazın değil, kutusunun ilanı: "iPhone 13 kutusu" */
+const BOX_ONLY = /kutusu$/u;
+
+function isDamaged(title: string): boolean {
+  const t = title.toLocaleLowerCase("tr").replace(CLEAN_PHRASES, " ").trim();
+  return BOX_ONLY.test(t) || DAMAGED.some((w) => t.includes(w));
+}
 
 function extractPrice(line: string): number | null {
   // Tarih ve adet gibi sayılar karışmasın: TL/₺ işareti ya da binlik nokta olan sayı aranır
@@ -71,8 +83,7 @@ export function parseListingPaste(
     lastTitle = "";
     if (!title) continue;
 
-    const lower = title.toLocaleLowerCase("tr");
-    if (DAMAGED.some((w) => lower.includes(w))) {
+    if (isDamaged(title)) {
       skipped.damaged++;
       continue;
     }

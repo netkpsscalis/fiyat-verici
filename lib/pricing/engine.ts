@@ -11,6 +11,7 @@ import {
   type Overrides,
   type Selection,
 } from "./conditions";
+import { emptyLearned, trendMultiplier, type Learned, type LearnedGroup } from "./learn";
 import { brandGroupOf, MARKET_KINDS, type PricingSettings } from "./settings";
 import { ageInDays, filterOutliers, freshnessWeight, median, roundPrice, weightedMedian } from "./stats";
 
@@ -32,8 +33,10 @@ const sampleWeight = (o: Observation) => Math.min(Math.max(o.sampleSize ?? 1, 1)
 const sampleTotal = (list: Observation[]) => list.reduce((n, o) => n + Math.max(o.sampleSize ?? 1, 1), 0);
 
 export interface UsedObservation extends Observation {
-  /** Pazarlık payı vb. düzeltmelerden sonra hesaba giren değer */
+  /** Kaynak oranı, satış oranı, öğrenilen düzeltme ve fiyat eğiliminden sonra hesaba giren değer */
   adjusted: number;
+  /** Kendi satışlarından ve yerel ilanlardan öğrenilen düzeltme (1 = yok) */
+  learned: number;
   ageDays: number;
 }
 
@@ -46,8 +49,6 @@ export interface Reference {
   used: UsedObservation[];
   /** Hesaba giren toplam ilan/fiyat sayısı (toplu kayıtlar açılmış haliyle) */
   sampleCount: number;
-  /** Kendi satışlarına göre uygulanan düzeltme (1 = düzeltme yok) */
-  calibration: number;
   newestAgeDays: number | null;
   confidence: Confidence;
 }
@@ -62,56 +63,86 @@ function recent(obs: Observation[], now: number, windowDays: number) {
   return inWin.length > 0 ? inWin : inWindow(obs, now, 90);
 }
 
+/** Yapıştırılan ilanlarda aynı kaynağın en yeni kaydından bu kadar gün eskisi hâlâ sayılır */
+const LISTING_SPAN_DAYS = 7;
+
 /**
- * Kaynağın fiyatını dükkandaki 2. el satış fiyatına çevirir (yenilenmiş farkı, marka grubunun satış oranı).
- * Kendi satışın gerçekleşmiş fiyattır, satış oranı ona uygulanmaz.
+ * Aynı kaynağın yeni kaydı eskisinin yerine geçer. Yoksa her gün okunan Getmobil fiyatı onlarca ayrı
+ * kanıt gibi sayılır, hem fiyat geriden gelir hem de güven olduğundan yüksek görünür.
  */
-function adjustForKind(o: Observation, s: PricingSettings, saleFactor: number): number {
-  const adjust = s.sourceAdjust[o.kind as keyof PricingSettings["sourceAdjust"]];
-  return o.price * (adjust?.factor ?? 1) * (o.kind === "own_sell" ? 1 : saleFactor);
+function newestPerSource(obs: Observation[]): Observation[] {
+  const newest = new Map<string, number>();
+  const key = (o: Observation) => `${o.kind}|${o.source}`;
+  for (const o of obs) newest.set(key(o), Math.max(newest.get(key(o)) ?? 0, Number(o.observedAt)));
+  return obs.filter((o) => {
+    if (o.kind === "own_sell") return true;
+    const gap = ageInDays(o.observedAt, newest.get(key(o))!);
+    return o.kind === "used_listing" ? gap <= LISTING_SPAN_DAYS : gap === 0;
+  });
+}
+
+/**
+ * Kaynağın fiyatını dükkandaki bugünkü 2. el satış fiyatına çevirir.
+ * Kendi satışın gerçekleşmiş fiyattır: ona sadece fiyat eğilimi uygulanır.
+ */
+function toMarketValue(o: Observation, s: PricingSettings, saleFactor: number, learned: LearnedGroup, now: number): UsedObservation {
+  const trend = trendMultiplier(learned.trend, ageInDays(o.observedAt, now));
+  if (o.kind === "own_sell") return toUsed(o, o.price * s.sourceAdjust.own_sell.factor * trend, now);
+  const kind = o.kind as "used_listing" | "refurb_retail";
+  const fix = learned[kind].factor;
+  return toUsed(o, o.price * s.sourceAdjust[kind].factor * saleFactor * fix * trend, now, fix);
 }
 
 function kindWeight(o: Observation, s: PricingSettings): number {
   return s.sourceAdjust[o.kind as keyof PricingSettings["sourceAdjust"]]?.weight ?? 1;
 }
 
-function toUsed(o: Observation, adjusted: number, now: number): UsedObservation {
-  return { ...o, adjusted, ageDays: ageInDays(o.observedAt, now) };
+function toUsed(o: Observation, adjusted: number, now: number, learned = 1): UsedObservation {
+  return { ...o, adjusted, learned, ageDays: ageInDays(o.observedAt, now) };
 }
+
+/** Yerel kanıtın tek başına yeterli sayıldığı ağırlık (taze 2 ilan gibi) */
+const LOCAL_ENOUGH = 1.5;
 
 export function computeReference(
   observations: Observation[],
-  opts: { now: Date | number; settings: PricingSettings; releaseYear: number; brandId?: string },
+  opts: { now: Date | number; settings: PricingSettings; releaseYear: number; brandId?: string; learned?: Learned },
 ): Reference {
   const now = Number(opts.now);
   const s = opts.settings;
-  const saleFactor = s.groups[brandGroupOf(opts.brandId ?? "apple")].saleFactor;
+  const groupId = brandGroupOf(opts.brandId ?? "apple");
+  const saleFactor = s.groups[groupId].saleFactor;
+  const learned = (opts.learned ?? emptyLearned()).groups[groupId];
 
   // 1) 2. el piyasa: kendi satışların, ilanlar, yenilenmiş satış fiyatları
-  const calibration = s.calibration.samples >= 3 ? s.calibration.factor : 1;
-  const allMarket = recent(
-    observations.filter((o) => (MARKET_KINDS as string[]).includes(o.kind)),
-    now,
-    s.windowDays,
+  const allMarket = newestPerSource(
+    recent(
+      observations.filter((o) => (MARKET_KINDS as string[]).includes(o.kind)),
+      now,
+      s.windowDays,
+    ),
   );
-  // Yerel ilan ya da kendi satışın varsa gerçek sokak fiyatı odur: garantili yenilenmiş fiyatı sadece yedek kalır
+  // Yeterince taze yerel ilan ya da kendi satışın varsa gerçek sokak fiyatı odur; garantili yenilenmiş fiyatı
+  // yedek kalır. Tek ilan ya da eskimiş ilan tek başına karar vermez, yenilenmiş fiyatla birlikte tartılır.
   const local = allMarket.filter((o) => o.kind !== "refurb_retail");
-  const market = local.length > 0 ? local : allMarket;
+  const localStrength = local.reduce((n, o) => n + sampleWeight(o) * freshnessWeight(ageInDays(o.observedAt, now)), 0);
+  const market = localStrength >= LOCAL_ENOUGH ? local : allMarket;
   if (market.length > 0) {
     const used = filterOutliers(
-      market.map((o) => toUsed(o, adjustForKind(o, s, saleFactor), now)),
+      market.map((o) => toMarketValue(o, s, saleFactor, learned, now)),
       (u) => u.adjusted,
     );
-    const raw = weightedMedian(
+    const value = weightedMedian(
       used.map((u) => ({ value: u.adjusted, weight: kindWeight(u, s) * freshnessWeight(u.ageDays) * sampleWeight(u) })),
     );
-    const value = raw === null ? null : raw * calibration;
     const newest = Math.min(...used.map((u) => u.ageDays));
     const effective = used.reduce((n, u) => n + sampleWeight(u), 0);
     let confidence: Confidence = effective >= 5 ? "yuksek" : effective >= 2 ? "orta" : "dusuk";
+    // Sadece yenilenmiş fiyat dolaylı bir kanıttır: az satıcı varsa güvenilmez
+    if (used.every((u) => u.kind === "refurb_retail")) confidence = sampleTotal(used) >= 3 ? "orta" : "dusuk";
     if (newest > s.freshDays * 2) confidence = "dusuk";
     else if (newest > s.freshDays && confidence === "yuksek") confidence = "orta";
-    return { value, method: "market", used, sampleCount: sampleTotal(used), calibration, newestAgeDays: newest, confidence };
+    return { value, method: "market", used, sampleCount: sampleTotal(used), newestAgeDays: newest, confidence };
   }
 
   // 2) Sadece rakip geri alım teklifleri varsa: geri alım fiyatından satış değerine geri git
@@ -126,7 +157,6 @@ export function computeReference(
     return {
       value,
       method: "buyback",
-      calibration: 1,
       used,
       sampleCount: sampleTotal(used),
       newestAgeDays: Math.min(...used.map((u) => u.ageDays)),
@@ -134,7 +164,7 @@ export function computeReference(
     };
   }
 
-  return { value: null, method: "none", used: [], sampleCount: 0, calibration: 1, newestAgeDays: null, confidence: "yok" };
+  return { value: null, method: "none", used: [], sampleCount: 0, newestAgeDays: null, confidence: "yok" };
 }
 
 export interface AppliedAdjustment {
@@ -186,6 +216,16 @@ export function computeAdjustments(family: Family, selection: Selection, overrid
   return out;
 }
 
+/**
+ * Bu durumda satılan cihazın fiyatından, kusursuz cihazın fiyatını bulur (kesintileri geri ekler).
+ * Çok hasarlı cihazda sonuç güvenilmez olduğu için null döner.
+ */
+export function flawlessPrice(price: number, family: Family, selection: Selection, overrides: Overrides = {}): number | null {
+  const adj = computeAdjustments(family, selection, overrides);
+  if (adj.blocked.length || adj.multiplier < 0.6) return null;
+  return Math.round((price + adj.fixedTotal) / adj.multiplier);
+}
+
 export interface PriceTriple {
   min: number;
   mid: number;
@@ -210,6 +250,7 @@ export function computeBuyQuote(input: {
   selection: Selection;
   settings: PricingSettings;
   overrides?: Overrides;
+  learned?: Learned;
   now?: Date | number;
 }): BuyQuote {
   const now = Number(input.now ?? Date.now());
@@ -219,6 +260,7 @@ export function computeBuyQuote(input: {
     settings: s,
     releaseYear: input.releaseYear,
     brandId: input.brandId,
+    learned: input.learned,
   });
   const adjustments = computeAdjustments(input.family, input.selection, input.overrides);
   const warnings: string[] = [];
@@ -240,7 +282,12 @@ export function computeBuyQuote(input: {
         };
 
   if (adjustments.missing.length) warnings.push(`Cevaplanmadı: ${adjustments.missing.join(", ")}`);
-  if (reference.confidence === "dusuk") warnings.push("Piyasa verisi az veya eski. Fiyatı dikkatli kullan.");
+  const age = Math.round(reference.newestAgeDays ?? 0);
+  if (age > s.freshDays * 2) warnings.push(`En yeni fiyat ${age} günlük. Fiyatları yenilemeden teklif verme.`);
+  else if (reference.confidence === "dusuk") warnings.push("Piyasa verisi az. Birkaç ilan yapıştırırsan teklif sağlamlaşır.");
+  if (reference.used.length > 0 && reference.used.every((u) => u.kind === "refurb_retail")) {
+    warnings.push("Sadece Getmobil fiyatı var, satış tahmini yaklaşık. “En çok”a çıkmadan önce birkaç yerel ilan yapıştır.");
+  }
   if (reference.method === "buyback") warnings.push("2. el satış verisi yok; rakip geri alım tekliflerinden tahmin edildi.");
 
   if (adjustments.blocked.length) {

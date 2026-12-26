@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultSelection } from "./conditions";
-import { computeAdjustments, computeBuyQuote, computeReference, offersFromResale, type Observation } from "./engine";
+import { computeAdjustments, computeBuyQuote, computeReference, flawlessPrice, offersFromResale, type Observation } from "./engine";
+import { emptyLearned } from "./learn";
 import { DEFAULT_SETTINGS } from "./settings";
 import { DAY_MS, filterOutliers, roundPrice, weightedMedian } from "./stats";
 
@@ -48,7 +49,7 @@ describe("computeReference", () => {
 
   it("5+ taze gözlemde güven yüksek", () => {
     const r = computeReference(
-      [40_000, 41_000, 39_000, 40_500, 39_500].map((p) => obs("refurb_retail", p, 2)),
+      [40_000, 41_000, 39_000, 40_500, 39_500].map((p) => obs("used_listing", p, 2)),
       base,
     );
     expect(r.confidence).toBe("yuksek");
@@ -84,23 +85,44 @@ describe("computeReference", () => {
     expect(r.value).toBeCloseTo(82_000);
   });
 
-  it("yerel ilan varsa yenilenmiş fiyatı hesaba katmaz", () => {
-    const r = computeReference([obs("used_listing", 52_000), obs("refurb_retail", 77_500)], base);
+  it("yeterli yerel ilan varsa yenilenmiş fiyatı hesaba katmaz", () => {
+    const r = computeReference([{ ...obs("used_listing", 52_000), sampleSize: 3 }, obs("refurb_retail", 77_500)], base);
     expect(r.value).toBeCloseTo(52_000);
     expect(r.used).toHaveLength(1);
   });
 
-  it("kendi işlemlerinden öğrenilen düzeltme uygulanır", () => {
-    const settings = { ...DEFAULT_SETTINGS, calibration: { factor: 0.9, samples: 6, updatedAt: null } };
-    const r = computeReference([obs("own_sell", 50_000)], { ...base, settings });
-    expect(r.value).toBeCloseTo(45_000);
-    expect(r.calibration).toBe(0.9);
+  it("tek ilan ya da eskimiş ilan tek başına karar vermez", () => {
+    const refurb = { ...obs("refurb_retail", 77_500), sampleSize: 10 };
+    for (const weak of [obs("used_listing", 52_000), { ...obs("used_listing", 52_000, 25), sampleSize: 3 }]) {
+      const r = computeReference([weak, refurb], base);
+      expect(r.used).toHaveLength(2);
+      expect(r.value!).toBeGreaterThan(52_000);
+      expect(r.value!).toBeLessThan(77_500 * 0.82);
+    }
   });
 
-  it("3'ten az örnekte düzeltme uygulanmaz", () => {
-    const settings = { ...DEFAULT_SETTINGS, calibration: { factor: 0.5, samples: 2, updatedAt: null } };
-    const r = computeReference([obs("own_sell", 50_000)], { ...base, settings });
-    expect(r.value).toBeCloseTo(50_000);
+  it("her gün okunan aynı kaynak tek kanıttır: en yenisi geçerli, güven şişmez", () => {
+    const daily = Array.from({ length: 20 }, (_, i) => ({ ...obs("refurb_retail", 40_000 + i * 500, i, "getmobil"), sampleSize: 9 }));
+    const r = computeReference(daily, base);
+    expect(r.value).toBeCloseTo(40_000 * 0.82);
+    expect(r.used).toHaveLength(1);
+    expect(r.confidence).toBe("orta");
+  });
+
+  it("öğrenilen düzeltme kaynağa uygulanır, gerçekleşmiş satışa uygulanmaz", () => {
+    const learned = emptyLearned();
+    learned.groups.apple.refurb_retail = { factor: 0.9, samples: 6 };
+    const r = computeReference([obs("refurb_retail", 50_000)], { ...base, learned });
+    expect(r.value).toBeCloseTo(50_000 * 0.82 * 0.9);
+    const sold = computeReference([obs("own_sell", 50_000), obs("own_sell", 50_000)], { ...base, learned });
+    expect(sold.value).toBeCloseTo(50_000);
+  });
+
+  it("eski fiyat, fiyat eğilimiyle bugüne taşınır", () => {
+    const learned = emptyLearned();
+    learned.groups.apple.trend = { monthlyPct: -3, samples: 40 };
+    const r = computeReference([obs("own_sell", 50_000, 30)], { ...base, learned });
+    expect(r.value).toBeCloseTo(48_500);
   });
 
   it("veri yoksa değer null", () => {
@@ -217,5 +239,17 @@ describe("offersFromResale", () => {
     // Satış oranı ve durum kesintisi yok: 28.000 doğrudan satış fiyatı
     expect(offersFromResale(28_000, DEFAULT_SETTINGS, "samsung").offers).toEqual({ min: 21_750, mid: 23_000, max: 24_250 });
     expect(offersFromResale(28_000, DEFAULT_SETTINGS, "apple").offers).toEqual({ min: 23_000, mid: 24_250, max: 25_000 });
+  });
+});
+
+describe("flawlessPrice", () => {
+  it("durumlu satıştan kusursuz cihazın fiyatını bulur", () => {
+    const sel = { ...defaultSelection("android"), kozmetik: "b" };
+    expect(flawlessPrice(18_400, "android", sel)).toBe(20_000);
+    expect(flawlessPrice(20_000, "android", defaultSelection("android"))).toBe(20_000);
+  });
+  it("çok hasarlı ya da engelli cihazın satışından sonuç çıkarmaz", () => {
+    expect(flawlessPrice(5_000, "android", { ...defaultSelection("android"), ekran: "kirik", kayit: "kayitsiz" })).toBeNull();
+    expect(flawlessPrice(5_000, "android", { ...defaultSelection("android"), engel: ["hesap"] })).toBeNull();
   });
 });

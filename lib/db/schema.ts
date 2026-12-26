@@ -84,7 +84,7 @@ export const priceObservations = sqliteTable(
     /** Serbest metin: "A", "kusursuz", "B kalite" ... */
     condition: text("condition"),
     price: real("price").notNull(),
-    /** Bu kayıt kaç ilanın ortası: Getmobil gibi toplu kaynaklarda 1'den büyük */
+    /** Kaç satıcı/ilan özetlendi: Getmobil gibi toplu kaynaklarda 1'den büyük */
     sampleSize: integer("sample_size").notNull().default(1),
     observedAt: integer("observed_at", { mode: "timestamp" }).notNull(),
     url: text("url"),
@@ -142,7 +142,12 @@ export const transactions = sqliteTable(
       .notNull()
       .references(() => variants.id),
     price: real("price").notNull(),
+    /** Alışta cihazın alındığı, satışta satıldığı andaki durumu */
     conditions: text("conditions", { mode: "json" }),
+    /** Satışta: stoktaki hangi alışın satıldığı. Stokta olmayan cihazın satışında boş. */
+    buyId: integer("buy_id"),
+    /** Satışta: tamir, parça gibi masraflar (TL) */
+    cost: real("cost"),
     quoteId: integer("quote_id").references(() => quotes.id),
     note: text("note"),
     createdAt: createdAt(),
@@ -158,6 +163,12 @@ export const quotes = sqliteTable("quotes", {
     .references(() => variants.id),
   input: text("input", { mode: "json" }).notNull(),
   result: text("result", { mode: "json" }).notNull(),
+  /** Müşteri teklifi kabul etti mi */
+  outcome: text("outcome", { enum: ["bought", "lost"] }),
+  /** Müşteriye söylenen son fiyat */
+  offered: real("offered"),
+  /** Müşterinin istediği fiyat */
+  asked: real("asked"),
   createdAt: createdAt(),
 });
 

@@ -2,14 +2,15 @@
  * Kaynak çalıştırıcı: Getmobil'deki 2. el (yenilenmiş) fiyatları okur, sonuçları piyasa fiyatı olarak yazar.
  * Aynı gün tekrar çalışırsa o günün kaydını günceller (çift kayıt olmaz).
  */
-import { and, eq, gte } from "drizzle-orm";
+import { and, eq, gte, max } from "drizzle-orm";
 import { modelId as buildModelId, variantId as buildVariantId } from "@/data/seed/devices";
 import { guessReleaseYear } from "@/lib/catalogYear";
 import { getCatalog } from "@/lib/data";
 import { db, schema } from "@/lib/db/client";
-import { filterOutliers, median } from "@/lib/pricing/stats";
+import { formatTL } from "@/lib/format";
+import type { CatalogModel } from "@/lib/types";
 import { BRAND_NAMES } from "./catalogAuto";
-import { fetchGetmobil, GETMOBIL_SITEMAP, modelsFromSitemap } from "./getmobil";
+import { fetchGetmobil, folderKeys, GETMOBIL_SITEMAP, modelsFromSitemap, type PriceSummary } from "./getmobil";
 import { politeFetch } from "./http";
 
 export const SOURCES = ["getmobil"] as const;
@@ -93,71 +94,115 @@ async function enabledSources(): Promise<Set<string>> {
   return new Set(SOURCES.filter((s) => !disabled.has(s)));
 }
 
-export async function runGetmobil(opts: { modelIds?: string[]; log?: (m: string) => void } = {}): Promise<RunSummary> {
+/** Site haritası günde birkaç kez değişir; aynı sunucuda art arda bakılan cihazlar için yeniden indirilmez */
+let sitemapCache: { xml: string; at: number } | null = null;
+const SITEMAP_TTL_MS = 3 * 3_600_000;
+
+async function sitemap(): Promise<string> {
+  if (!sitemapCache || Date.now() - sitemapCache.at > SITEMAP_TTL_MS) {
+    sitemapCache = { xml: await politeFetch(GETMOBIL_SITEMAP), at: Date.now() };
+  }
+  return sitemapCache.xml;
+}
+
+const priceRow = (summary: PriceSummary, url: string | null) => ({
+  kind: "refurb_retail" as const,
+  source: "getmobil",
+  price: summary.low,
+  url,
+  note: `${summary.sellers} satıcı · en ucuz ${formatTL(summary.min)} · orta ${formatTL(summary.median)}`,
+  sampleSize: summary.sellers,
+});
+
+/** En uzun süredir okunmayan modeller önce: süre yetmezse ertesi gün kalanlardan devam edilir */
+async function stalestFirst(models: CatalogModel[]): Promise<CatalogModel[]> {
+  const rows = await db
+    .select({ modelId: schema.variants.modelId, at: max(schema.priceObservations.observedAt) })
+    .from(schema.priceObservations)
+    .innerJoin(schema.variants, eq(schema.priceObservations.variantId, schema.variants.id))
+    .where(eq(schema.priceObservations.source, "getmobil"))
+    .groupBy(schema.variants.modelId);
+  const last = new Map(rows.map((r) => [r.modelId, r.at?.getTime() ?? 0]));
+  const today = startOfDay().getTime();
+  return models
+    .filter((m) => (last.get(m.id) ?? 0) < today)
+    .sort((a, b) => (last.get(a.id) ?? 0) - (last.get(b.id) ?? 0));
+}
+
+export async function runGetmobil(
+  opts: { modelIds?: string[]; storageGb?: number; maxMinutes?: number; log?: (m: string) => void } = {},
+): Promise<RunSummary> {
   const log = opts.log ?? (() => {});
+  const single = Boolean(opts.modelIds);
+  let count = 0;
   try {
-    let sitemapXml: string | undefined;
+    const sitemapXml = await sitemap();
     let addedModels = 0;
     // Tüm katalog taranıyorsa önce Getmobil'deki modeller kataloğa eklenir
-    if (!opts.modelIds) {
-      sitemapXml = await politeFetch(GETMOBIL_SITEMAP);
-      const existing = new Set((await getCatalog()).flatMap((b) => b.models).map((m) => m.id));
+    if (!single) {
+      const known = (await getCatalog()).flatMap((b) => b.models);
+      const existing = new Set(known.map((m) => m.id));
+      // Katalogda başka yazılışla duran model ikinci kez eklenmez ("Galaxy S10+" ve "galaxy-s10-plus")
+      const covered = new Set(known.flatMap(folderKeys));
       for (const entry of modelsFromSitemap(sitemapXml)) {
         const id = buildModelId(entry.brandId, entry.name);
-        if (existing.has(id)) continue;
+        if (existing.has(id) || covered.has(entry.key)) continue;
         await ensureModel(entry.brandId, entry.name);
         existing.add(id);
         addedModels++;
       }
       if (addedModels) log(`  kataloğa eklenen model: ${addedModels}`);
     }
-    const catalog = await getCatalog();
-    const models = catalog.flatMap((b) => b.models).filter((m) => !opts.modelIds || opts.modelIds.includes(m.id));
-    const { results, missing, missingVariants } = await fetchGetmobil(models, log, sitemapXml);
+    const all = (await getCatalog()).flatMap((b) => b.models);
+    const models = single ? all.filter((m) => opts.modelIds!.includes(m.id)) : await stalestFirst(all);
     const byId = new Map(models.map((m) => [m.id, m]));
-    // Katalogda olmayan hafıza seçenekleri oluşturulur ve fiyatları yazılır
-    for (const mv of missingVariants) {
-      const model = byId.get(mv.modelId);
-      if (!model) continue;
-      const variantId = await ensureVariant({ brandId: model.brandId, name: model.name, ramGb: mv.ramGb, storageGb: mv.storageGb });
-      const kept = filterOutliers(mv.prices, (p) => p);
-      const price = median(kept);
-      if (price) {
-        await writeDaily({
-          variantId,
-          kind: "refurb_retail",
-          source: "getmobil",
-          price,
-          url: null,
-          note: `${kept.length} ilan · en düşük ${Math.min(...kept)} ₺`,
-          sampleSize: kept.length,
-        });
-      }
+
+    const { missing, postponed } = await fetchGetmobil(models, {
+      log,
+      sitemapXml,
+      storageGb: opts.storageGb,
+      // Tek cihaza bakılırken daha çok renk ve derece okunur: fiyat daha çok satıcıya dayanır
+      pages: opts.storageGb ? { listed: 3, linked: 2 } : { listed: 2, linked: 1 },
+      deadline: opts.maxMinutes ? Date.now() + opts.maxMinutes * 60_000 : undefined,
+      onModel: async ({ results, missingVariants }) => {
+        for (const r of results) await writeDaily({ variantId: r.variantId, ...priceRow(r.summary, r.url) });
+        // Katalogda olmayan hafıza seçenekleri oluşturulur ve fiyatları yazılır
+        for (const mv of missingVariants) {
+          const model = byId.get(mv.modelId)!;
+          const variantId = await ensureVariant({ brandId: model.brandId, name: model.name, ramGb: mv.ramGb, storageGb: mv.storageGb });
+          await writeDaily({ variantId, ...priceRow(mv.summary, null) });
+        }
+        count += results.length + missingVariants.length;
+      },
+    });
+
+    const onSite = models.length - missing.length;
+    // Site yapısı değişirse sayfalar açılır ama fiyat okunamaz; sessizce "başarılı" sayılmaz
+    const lostBrand = !single && lostABrand(models, new Set(missing));
+    if (!single && (lostBrand || (onSite > 0 && count === 0))) {
+      throw new Error(lostBrand ? "iPhone ya da Samsung sayfaları bulunamadı: Getmobil site yapısı değişmiş olabilir." : "Sayfalar açıldı ama fiyat okunamadı.");
     }
-    for (const r of results) {
-      const kept = filterOutliers(r.prices, (p) => p);
-      const price = median(kept)!;
-      await writeDaily({
-        variantId: r.variantId,
-        kind: "refurb_retail",
-        source: "getmobil",
-        price,
-        url: r.url,
-        note: `${kept.length} ilan · en düşük ${Math.min(...kept)} ₺`,
-        sampleSize: kept.length,
-      });
-    }
-    const message = `${results.length + missingVariants.length} hafıza güncellendi${addedModels ? `, ${addedModels} yeni model` : ""}${missing.length ? ` · Getmobil'de olmayan: ${missing.length} model` : ""}`;
-    if (!opts.modelIds) await setStatus("getmobil", true, results.length, null);
-    return { source: "getmobil", ok: true, count: results.length, message };
+    const message = `${count} hafıza güncellendi${addedModels ? `, ${addedModels} yeni model` : ""}${postponed ? ` · ${postponed} model sonraki güne kaldı` : ""}${missing.length ? ` · Getmobil'de olmayan: ${missing.length} model` : ""}`;
+    if (!single) await setStatus("getmobil", true, count, null);
+    return { source: "getmobil", ok: true, count, message };
   } catch (e) {
     const message = (e as Error).message;
-    if (!opts.modelIds) await setStatus("getmobil", false, 0, message);
-    return { source: "getmobil", ok: false, count: 0, message };
+    if (!single) await setStatus("getmobil", false, count, message);
+    return { source: "getmobil", ok: false, count, message };
   }
 }
 
-export async function runAll(opts: { only?: SourceId; modelIds?: string[]; log?: (m: string) => void } = {}): Promise<RunSummary[]> {
+/** Apple ya da Samsung'un hiçbir modeli sitede bulunamadıysa okuyucu bozulmuştur */
+function lostABrand(models: CatalogModel[], missing: Set<string>): boolean {
+  return ["apple", "samsung"].some((b) => {
+    const mine = models.filter((m) => m.brandId === b);
+    return mine.length >= 10 && mine.every((m) => missing.has(m.name));
+  });
+}
+
+export async function runAll(
+  opts: { only?: SourceId; modelIds?: string[]; maxMinutes?: number; log?: (m: string) => void } = {},
+): Promise<RunSummary[]> {
   const enabled = await enabledSources();
   if (opts.only && opts.only !== "getmobil") return [];
   if (!opts.only && !enabled.has("getmobil")) return [];

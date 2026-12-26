@@ -8,13 +8,6 @@ export interface SourceAdjust {
   weight: number;
 }
 
-/** Kendi satışlarına bakarak bulunan yerel piyasa düzeltmesi */
-export interface Calibration {
-  factor: number;
-  samples: number;
-  updatedAt: number | null;
-}
-
 /** Marka grupları: Android cihazlar 2. elde daha hızlı değer kaybeder ve ilan fiyatına satılamaz */
 export const BRAND_GROUPS = ["apple", "samsung", "xiaomi", "diger"] as const;
 export type BrandGroup = (typeof BRAND_GROUPS)[number];
@@ -45,8 +38,6 @@ export interface PricingSettings {
   groups: Record<BrandGroup, GroupPricing>;
   /** 2. el kaynakların dükkan fiyatına çevrilmesi */
   sourceAdjust: Record<"own_sell" | "used_listing" | "refurb_retail", SourceAdjust>;
-  /** Kendi satışlarından öğrenilen düzeltme (otomatik hesaplanır) */
-  calibration: Calibration;
   /** Rakip geri alım teklifinden satış değerine geçiş oranı (geri alım ≈ satış × bu oran) */
   buybackRatio: number;
   /** Gözlemlere bakılan süre (gün). Bu sürede veri yoksa 90 güne kadar genişletilir. */
@@ -70,10 +61,11 @@ export const DEFAULT_SETTINGS: PricingSettings = {
     own_sell: { factor: 1, weight: 2 },
     // Dükkan, Sahibinden/Dolap/Letgo'daki ilan fiyatına satar: ilan fiyatı = dükkan satış fiyatı
     used_listing: { factor: 1, weight: 1.5 },
-    // Yenilenmiş + 12 ay garantili perakende fiyat, dükkandaki 2. el fiyatının üstündedir
+    // Yenilenmiş + 12 ay garantili fiyat, dükkandaki 2. el fiyatının üstündedir. Getmobil'deki satıcıların
+    // ucuz çeyreğine uygulanır. Aralık 2026'da Letgo/Sahibinden ilanlarıyla kabaca karşılaştırıldı
+    // (iPhone 13: %86, Redmi Note 13: %76); yapıştırılan ilanlar ve satışlar bunu kendiliğinden düzeltir.
     refurb_retail: { factor: 0.82, weight: 0.6 },
   },
-  calibration: { factor: 1, samples: 0, updatedAt: null },
   buybackRatio: 0.78,
   windowDays: 30,
   freshDays: 7,
@@ -102,7 +94,7 @@ export function mergeSettings(stored: StoredSettings | null | undefined): Pricin
   if (!stored.sourceAdjust && typeof stored.refurbFactor === "number") {
     sourceAdjust.refurb_retail = { ...sourceAdjust.refurb_retail, factor: stored.refurbFactor };
   }
-  // Eski sürümden kalan sıfır satış alanları taşınmaz
+  // Eski sürümden kalan alanlar taşınmaz
   const groups = Object.fromEntries(
     BRAND_GROUPS.map((g) => {
       const def = DEFAULT_SETTINGS.groups[g];
@@ -126,16 +118,17 @@ export function mergeSettings(stored: StoredSettings | null | undefined): Pricin
     buyMargins: _b,
     minProfit: _m,
     groups: _g,
+    calibration: _c,
     ...rest
   } = stored as StoredSettings & {
     newSale?: unknown;
     depreciation?: unknown;
+    calibration?: unknown;
   };
   return {
     ...DEFAULT_SETTINGS,
     ...rest,
     groups,
-    calibration: { ...DEFAULT_SETTINGS.calibration, ...stored.calibration },
     sourceAdjust,
   };
 }

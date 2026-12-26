@@ -1,16 +1,18 @@
 "use client";
 
 import { RotateCcw } from "lucide-react";
-import { useEffect, useMemo, useState, useTransition } from "react";
-import { fetchMarket, recordTransaction, saveQuote } from "@/app/actions";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { fetchMarket } from "@/app/actions";
 import { BuyBreakdown } from "@/components/BuyBreakdown";
 import { AddVariantChips } from "@/components/AddVariantChips";
 import { Chip } from "@/components/Chip";
 import { ListingPasteBox } from "@/components/ListingPasteBox";
 import { ModelPicker, rememberModel } from "@/components/ModelPicker";
+import { QuoteActions } from "@/components/QuoteActions";
 import { BuyTag } from "@/components/BuyTag";
 import { RefreshSourcesButton } from "@/components/RefreshSourcesButton";
-import { adjustmentText, formatTL, parsePrice, variantLabel } from "@/lib/format";
+import { adjustmentText, parsePrice, variantLabel } from "@/lib/format";
 import {
   adjustmentFor,
   defaultSelection,
@@ -20,18 +22,24 @@ import {
   type Overrides,
   type Selection,
 } from "@/lib/pricing/conditions";
-import { computeBuyQuote, offersFromResale, type BuyQuote, type PriceTriple } from "@/lib/pricing/engine";
+import { computeBuyQuote, offersFromResale } from "@/lib/pricing/engine";
+import type { Learned } from "@/lib/pricing/learn";
 import type { PricingSettings } from "@/lib/pricing/settings";
 import type { CatalogBrand, CatalogModel, ObservationDTO } from "@/lib/types";
+
+/** Getmobil fiyatı bundan eskiyse cihaz seçilince kendiliğinden yenilenir */
+const AUTO_REFRESH_MS = 24 * 3_600_000;
 
 export function BuyWizard({
   catalog,
   settings,
   overrides,
+  learned,
 }: {
   catalog: CatalogBrand[];
   settings: PricingSettings;
   overrides: Overrides;
+  learned: Learned;
 }) {
   const [model, setModel] = useState<CatalogModel | null>(null);
   const [variantId, setVariantId] = useState<string | null>(null);
@@ -60,6 +68,42 @@ export function BuyWizard({
     startLoading(async () => setMarket({ variantId: id, rows: await fetchMarket(id) }));
   }
 
+  /** Getmobil okuması: cihaz başına durum, çünkü okunurken başka cihaza geçilebilir */
+  const [refresh, setRefresh] = useState<Record<string, { pending: boolean; message: string | null }>>({});
+  const tried = useRef(new Set<string>());
+  const current = useRef<string | null>(null);
+  useEffect(() => {
+    current.current = variantId;
+  }, [variantId]);
+
+  const refreshPrices = useCallback(async (id: string) => {
+    tried.current.add(id);
+    setRefresh((r) => ({ ...r, [id]: { pending: true, message: null } }));
+    let message = "Getmobil okunamadı. İnternetini kontrol edip yeniden dene.";
+    try {
+      const res = await fetch("/api/yenile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variantId: id }),
+      });
+      // Oturum bittiyse istek giriş sayfasına yönlenir
+      if (res.redirected) message = "Oturumun kapanmış. Sayfayı yenileyip tekrar giriş yap.";
+      else message = ((await res.json()) as { message: string }).message;
+      const rows = await fetchMarket(id);
+      if (current.current === id) setMarket({ variantId: id, rows });
+    } catch {
+      // mesaj yukarıda
+    }
+    setRefresh((r) => ({ ...r, [id]: { pending: false, message } }));
+  }, []);
+
+  // Eski fiyatla teklif verilmesin: Getmobil fiyatı bir günden eskiyse kendiliğinden yenilenir
+  useEffect(() => {
+    if (!market || market.variantId !== variantId || tried.current.has(market.variantId)) return;
+    const newest = Math.max(0, ...market.rows.filter((o) => o.source === "getmobil").map((o) => o.observedAt));
+    if (Date.now() - newest > AUTO_REFRESH_MS) void refreshPrices(market.variantId);
+  }, [market, variantId, refreshPrices]);
+
   const rows = market?.variantId === variantId ? market.rows : null;
   const quote = useMemo(
     () =>
@@ -72,9 +116,10 @@ export function BuyWizard({
             selection,
             settings,
             overrides,
+            learned,
           })
         : null,
-    [model, rows, selection, settings, overrides],
+    [model, rows, selection, settings, overrides, learned],
   );
 
   function pickModel(m: CatalogModel) {
@@ -103,9 +148,11 @@ export function BuyWizard({
     () => (model && ownResale ? offersFromResale(ownResale, settings, model.brandId).offers : null),
     [model, ownResale, settings],
   );
+  const refreshing = Boolean(variantId && refresh[variantId]?.pending);
   const tagProps = {
     quote,
-    loading,
+    loading: loading || refreshing,
+    refreshing,
     ownPriceText,
     onOwnPriceChange: (text: string) => setOwn({ variantId, text }),
     ownOffers,
@@ -120,9 +167,14 @@ export function BuyWizard({
     <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_400px] lg:items-start lg:gap-10">
       <div className="space-y-8">
         <header>
-          <h1 className="font-display text-3xl font-extrabold uppercase leading-none tracking-tight [font-stretch:118%]">
-            Cihaz al
-          </h1>
+          <div className="flex items-end justify-between gap-3">
+            <h1 className="font-display text-3xl font-extrabold uppercase leading-none tracking-tight [font-stretch:118%]">
+              Cihaz al
+            </h1>
+            <Link href="/gecmis" className="shrink-0 rounded-md border border-line bg-paper px-3 py-2 text-sm font-semibold hover:border-muted">
+              Stok ve satış
+            </Link>
+          </div>
           <p className="mt-2 text-muted">Cihazın durumunu işaretle, piyasaya göre ne teklif edeceğini gör.</p>
         </header>
 
@@ -165,7 +217,11 @@ export function BuyWizard({
                 <h2 id="piyasa-baslik" className="eyebrow border-b border-line pb-2 text-muted">
                   Piyasa fiyatları
                 </h2>
-                <RefreshSourcesButton modelId={model.id} variantId={variantId} onDone={reloadMarket} />
+                <RefreshSourcesButton
+                  pending={refreshing}
+                  message={refresh[variantId]?.message ?? null}
+                  onRefresh={() => refreshPrices(variantId)}
+                />
                 <ListingPasteBox
                   key={variantId}
                   model={model}
@@ -228,10 +284,12 @@ export function BuyWizard({
                 />
                 {variantId && (
                   <QuoteActions
+                    key={variantId}
                     quote={quote}
                     variantId={variantId}
                     selection={selection}
                     own={ownResale && ownOffers ? { resale: ownResale, offers: ownOffers } : null}
+                    onSaleRecorded={reloadMarket}
                   />
                 )}
               </section>
@@ -263,107 +321,6 @@ function FactorBlock({ label, help, children }: { label: string; help?: string; 
       <p className="font-semibold">{label}</p>
       {help && <p className="mt-0.5 text-sm text-muted">{help}</p>}
       <div className="mt-2">{children}</div>
-    </div>
-  );
-}
-
-function QuoteActions({
-  quote,
-  variantId,
-  selection,
-  own,
-}: {
-  quote: BuyQuote;
-  variantId: string;
-  selection: Selection;
-  own: { resale: number; offers: PriceTriple } | null;
-}) {
-  const [quoteId, setQuoteId] = useState<number | null>(null);
-  const [buyPrice, setBuyPrice] = useState("");
-  const [message, setMessage] = useState<{ tone: "ok" | "stop"; text: string } | null>(null);
-  const [pending, start] = useTransition();
-
-  // Cihaz ya da durum değişince eski kayıt mesajı anlamını yitirir
-  useEffect(() => {
-    setQuoteId(null);
-    setMessage(null);
-  }, [variantId, selection]);
-
-  // Piyasa verisi yoksa kendi yazdığın fiyattan hesaplanan teklif kullanılır
-  const available = quote.offers ?? own?.offers;
-  if (!available) return null;
-  const offers: PriceTriple = available;
-
-  function save() {
-    start(async () => {
-      const res = await saveQuote({
-        mode: "buy",
-        variantId,
-        input: { selection },
-        result: {
-          offers: quote.offers,
-          resale: quote.resale,
-          reference: quote.reference.value,
-          confidence: quote.reference.confidence,
-          own: own ? { resale: own.resale, offers: own.offers } : null,
-        },
-      });
-      if (res.ok) {
-        setQuoteId(res.data.id);
-        setMessage({ tone: "ok", text: "Teklif kaydedildi." });
-      }
-    });
-  }
-
-  function recordBuy() {
-    const price = parsePrice(buyPrice || String(offers.mid));
-    if (!price) {
-      setMessage({ tone: "stop", text: "Alış fiyatını rakamla yaz. Örnek: 32.500" });
-      return;
-    }
-    start(async () => {
-      const res = await recordTransaction({ type: "buy", variantId, price, conditions: selection, quoteId });
-      setMessage(res.ok ? { tone: "ok", text: `Alış kaydedildi: ${formatTL(price)}` } : { tone: "stop", text: res.error });
-      if (res.ok) setBuyPrice("");
-    });
-  }
-
-  return (
-    <div className="space-y-3 rounded-lg border border-line bg-paper p-4">
-      <p className="font-semibold">Teklifi kaydet ya da alışı işle</p>
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={save}
-          disabled={pending}
-          className="h-11 rounded-lg border border-ink px-4 text-sm font-semibold disabled:opacity-60"
-        >
-          Teklifi kaydet
-        </button>
-        <div className="flex flex-1 gap-2">
-          <input
-            inputMode="numeric"
-            value={buyPrice}
-            onChange={(e) => setBuyPrice(e.target.value)}
-            placeholder={`Aldığın fiyat (${formatTL(offers.mid)})`}
-            aria-label="Aldığın fiyat"
-            className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-ground px-3 text-base"
-          />
-          <button
-            type="button"
-            onClick={recordBuy}
-            disabled={pending}
-            className="h-11 shrink-0 rounded-lg bg-ink px-4 text-sm font-semibold text-paper disabled:opacity-60"
-          >
-            Aldım
-          </button>
-        </div>
-      </div>
-      {message && (
-        <p role="status" className={message.tone === "ok" ? "text-sm font-medium text-ok" : "text-sm font-medium text-stop"}>
-          {message.text}
-        </p>
-      )}
     </div>
   );
 }
